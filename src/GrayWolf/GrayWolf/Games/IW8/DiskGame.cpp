@@ -470,6 +470,7 @@ namespace
 
         bool ReadMap(Maps::MapScene& Scene, std::map<std::string, uint64_t>& Models) override;
         void ReadCollision(Maps::MapScene& Scene);
+        std::vector<std::string> TileZones() const;
 
         // the material headers the techsets_ zones' books filled, and those they did not
         void Measures(DiskGame::Totals& T) const override
@@ -1217,47 +1218,92 @@ namespace
         return true;
     }
 
+    // The transient zones of a streamed level's collision tiles, <level>_cg_<number>_tr.ff, one tile
+    // each: beside the level, else pulled there from the install's storage. Only an output that
+    // holds collision reads them (cp_landlord has 1 024)
+    std::vector<std::string> IW8Zone::TileZones() const
+    {
+        if (DiskGame::MapCollision.Of(Options) != "on" && DiskGame::MapRadiant.Of(Options) != "on") return {};
+        const fs::path Dir = fs::path(FastFilePath()).parent_path();
+        const std::string Pattern = fs::path(FastFilePath()).stem().string() + "_cg_*_tr.ff";
+        std::vector<std::string> Out;
+        std::string Error;
+        std::error_code Ec;
+        if (CamoPackages && !InPlace(Install)) Out = TreyarchPackages::ExtractFastFiles(CamoPackages.get(), Pattern, Dir.string(), Error, ".fp");
+        if (Out.empty())
+            for (const auto& E : fs::directory_iterator(Dir, Ec))
+                if (NameMatches(E.path().filename().string(), Pattern)) Out.push_back(E.path().string());
+        std::sort(Out.begin(), Out.end());
+        return Out;
+    }
+
     // The level's collision, Havok's shapes (HavokShapeList.h): the world's in the clip map's shape
     // list (col_map: its size u32 0xb8, its bytes 0xc0), the brush models' in map_ents' (size 0x150,
     // bytes 0x158), each brush model (0x38: count u32 0x160, array 0x168) naming its shape by a u16
     // at 0x28 (0xffff: none). Written as Infinite Warfare's: convex pieces are brushes, the world's
-    // triangles its collision triangles, a brush model's prisms of its own.
+    // triangles its collision triangles, a brush model's prisms of its own. A streamed level's tiles
+    // (collisiontile, 0x48: size u32 0x28, bytes 0x30) are each in a transient zone (TileZones).
     void IW8Zone::ReadCollision(Maps::MapScene& Scene)
     {
         const auto& Img = Image();
         std::map<std::string, size_t> Unread;
-        const auto Shapes = [&](int64_t Asset, int64_t SizeAt, int64_t BytesAt, std::vector<IW8Havok::Shape>& Out) {
+        const auto Shapes = [&](int64_t Asset, int64_t SizeAt, int64_t BytesAt, std::vector<IW8Havok::Shape>& Out, std::vector<uint32_t>& Contents) {
             const uint32_t Size = At<uint32_t>(Img, Asset + SizeAt);
             const int64_t Bytes = Off(PointerAt(Asset + BytesAt));
             if (Size == 0 || Bytes < 0 || Bytes + (int64_t)Size > (int64_t)Img.size()) return false;
-            return IW8Havok::ReadShapeList(Img.data() + Bytes, Size, Out, Unread);
+            return IW8Havok::ReadShapeList(Img.data() + Bytes, Size, Out, Contents, Unread);
         };
         Maps::Collision& C = Scene.Collision;
         std::vector<IW8Havok::Shape> World, Entities;
+        std::vector<uint32_t> WorldContents, EntityContents;   // per shape tag
         std::map<uint32_t, uint32_t> MaterialOf;   // content flags -> C.Materials
-        if (const int64_t Clip = Root("col_map"); Clip >= 0 && Shapes(Clip, 0xb8, 0xc0, World))
-            for (IW8Havok::Shape& S : World)
+        const auto AddWorld = [&](IW8Havok::Shape& S) {
+            C.ClipBrushes += S.Brushes.size();
+            // a volume that stops nothing (foliage 0x2, water 0x20, 0x200000) would be a clip brush:
+            // left out, as the later games' are (HavokTagfile.cpp)
+            for (Maps::Brush& B : S.Brushes)
+                if (Maps::Collision::Stops(B.Contents))
+                    C.Brushes.push_back(std::move(B));
+                else
+                    Unread["havok_convex_noncolliding"]++;
+            const uint32_t First = (uint32_t)(C.Vertices.size() / 3);
+            C.Vertices.insert(C.Vertices.end(), S.Vertices.begin(), S.Vertices.end());
+            for (const uint32_t V : S.Triangles) C.Triangles.push_back(First + V);
+            for (const uint32_t Flags : S.TriangleContents)
             {
-                C.ClipBrushes += S.Brushes.size();
-                // a volume that stops nothing (foliage 0x2, water 0x20, 0x200000) would be a clip brush:
-                // left out, as the later games' are (HavokTagfile.cpp)
-                for (Maps::Brush& B : S.Brushes)
-                    if (Maps::Collision::Stops(B.Contents))
-                        C.Brushes.push_back(std::move(B));
-                    else
-                        Unread["havok_convex_noncolliding"]++;
-                const uint32_t First = (uint32_t)(C.Vertices.size() / 3);
-                C.Vertices.insert(C.Vertices.end(), S.Vertices.begin(), S.Vertices.end());
-                for (const uint32_t V : S.Triangles) C.Triangles.push_back(First + V);
-                for (const uint32_t Flags : S.TriangleContents)
-                {
-                    const auto [It, New] = MaterialOf.try_emplace(Flags, (uint32_t)C.Materials.size());
-                    if (New) C.Materials.emplace_back("", Flags);
-                    C.TriangleMaterials.push_back(It->second);
-                }
+                const auto [It, New] = MaterialOf.try_emplace(Flags, (uint32_t)C.Materials.size());
+                if (New) C.Materials.emplace_back("", Flags);
+                C.TriangleMaterials.push_back(It->second);
             }
+        };
+        if (const int64_t Clip = Root("col_map"); Clip >= 0 && Shapes(Clip, 0xb8, 0xc0, World, WorldContents))
+        {
+            for (IW8Havok::Shape& S : World) AddWorld(S);
+            // the tiles, their shape tags the clip map's
+            std::string Error;
+            const auto* Loaded = ExportWriters::ZoneProfile(Profile(), Error);
+            const std::vector<std::string> Paths = Loaded ? TileZones() : std::vector<std::string>();
+            IwBeside::Set Tiles;
+            if (!Paths.empty()) Tiles.Load(Paths, *Loaded, Live().Origin() + Img.size(), Unread);
+            for (const auto& Z : Tiles.All())
+                for (const auto& I : Z->R.Instances)
+                {
+                    if (I.Owner >= Z->R.OwnerNames.size() || Z->R.OwnerNames[I.Owner] != "collisiontile" || (uint64_t)I.Pos + 0x48 > Z->Bytes.size()) continue;
+                    const uint32_t Size = ExportNaming::At<uint32_t>(Z->Bytes, I.Pos + 0x28);
+                    if (Size == 0) continue;   // an empty tile
+                    IW8Havok::Shape S;
+                    const uint8_t* Bytes = Tiles.Locate(ExportNaming::At<uint64_t>(Z->Bytes, I.Pos + 0x30), Size);
+                    if (Bytes == nullptr)
+                        Unread["havok_tiles_unread"]++;
+                    else if (IW8Havok::ReadTile(Bytes, Size, WorldContents, S, Unread))
+                    {
+                        AddWorld(S);
+                        Unread["havok_tiles"]++;
+                    }
+                }
+        }
         const int64_t Ents = Root("map_ents");
-        if (Ents >= 0 && Shapes(Ents, 0x150, 0x158, Entities))
+        if (Ents >= 0 && Shapes(Ents, 0x150, 0x158, Entities, EntityContents))
         {
             const uint32_t Count = At<uint32_t>(Img, Ents + 0x160);
             const int64_t Models = Off(PointerAt(Ents + 0x168));

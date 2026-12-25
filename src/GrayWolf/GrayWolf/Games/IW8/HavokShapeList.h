@@ -6,7 +6,8 @@
 // ("<prefab>.map:entity N") and the shape tags' records (the content flags at 0). A shape is an
 // hknpCompressedMeshShape: triangles and quads in sections, as Infinite Warfare's
 // (Games/IW7/HavokShapes.h), and convex pieces kept whole beside them (its external shapes:
-// hknpConvexPolytopeShape, hknpBoxShape). Havok's unit is 32 of the game's.
+// hknpConvexPolytopeShape, hknpBoxShape). Havok's unit is 32 of the game's. A streamed level (cp_landlord)
+// keeps most of its world in collisiontile assets, each tagfile one such mesh, its tags the clip map's.
 
 #include "MapScene.h"
 
@@ -29,6 +30,10 @@ namespace IW8Havok
     };
 
     // The shapes of the tagfile at Data (Size bytes), a HavokPhysicsShapeList; false when it is
-    // none. Counters says what could not be read (havok_*).
-    bool ReadShapeList(const uint8_t* Data, size_t Size, std::vector<Shape>& Out, std::map<std::string, size_t>& Counters);
+    // none. Contents gets each shape tag's content flags. Counters says what could not be read (havok_*).
+    bool ReadShapeList(const uint8_t* Data, size_t Size, std::vector<Shape>& Out, std::vector<uint32_t>& Contents,
+                       std::map<std::string, size_t>& Counters);
+
+    // The mesh of a collisiontile's tagfile, its tags' flags in Contents (the clip map's); false when it is none
+    bool ReadTile(const uint8_t* Data, size_t Size, const std::vector<uint32_t>& Contents, Shape& Out, std::map<std::string, size_t>& Counters);
 }

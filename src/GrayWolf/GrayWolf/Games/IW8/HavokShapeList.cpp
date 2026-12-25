@@ -61,70 +61,6 @@ namespace
                 Counters["havok_shapes_unknown"]++;
         }
 
-    private:
-        const Havok::Tagfile& F;
-        std::map<std::string, size_t>& Counters;
-
-        uint32_t ContentsOf(uint32_t Tag) const { return Tag < Contents.size() ? Contents[Tag] : 0; }
-
-        // an array of records of Stride bytes: Count 0 when they do not fit
-        Havok::Run Records(size_t At, uint32_t Stride) const
-        {
-            Havok::Run R = F.Target(At);
-            if (R.Stride != Stride) return {};
-            return R;
-        }
-
-        // hknpConvexShape: the item numbers (u16) of its vertices at 0x3a and planes at 0x40, vec4
-        // each (a plane: normal, d; n . p + d <= 0 inside)
-        Havok::Run Vectors(size_t At) const
-        {
-            Havok::Run R;
-            const uint16_t Item = F.Read<uint16_t>(At);
-            if (Item == 0 || Item >= F.Items.size()) return R;
-            const Havok::Item& I = F.Items[Item];
-            if (I.Offset > F.DataSize || (uint64_t)I.Count * 16 > F.DataSize - I.Offset) return R;
-            R.Offset = I.Offset, R.Count = I.Count, R.Stride = 16;
-            return R;
-        }
-
-        void Convex(size_t Shape_, uint16_t Tag, const Transform& X, Shape& Out)
-        {
-            const Havok::Run Vertices = Vectors(Shape_ + 0x3a), Planes = Vectors(Shape_ + 0x40);
-            std::vector<std::array<double, 3>> Points;
-            for (uint32_t K = 0; K < Vertices.Count; K++)
-            {
-                const auto V = F.Read<std::array<float, 3>>(Vertices.At(K));
-                Points.push_back(X.Point(V.data()));
-            }
-            Maps::Brush B;
-            B.Contents = ContentsOf(Tag);
-            for (uint32_t K = 0; K < Planes.Count && !Points.empty(); K++)
-            {
-                const auto P = F.Read<std::array<float, 3>>(Planes.At(K));
-                std::array<double, 3> N = X.Normal(P.data());
-                const double Length = std::sqrt(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
-                if (!(Length > 1e-6)) continue;
-                // through the farthest vertex
-                double Far = -1e300;
-                for (double& C : N) C /= Length;
-                for (const auto& Q : Points) Far = (std::max)(Far, N[0] * Q[0] + N[1] * Q[1] + N[2] * Q[2]);
-                Maps::BrushSide S;
-                for (int A = 0; A < 3; A++) S.Normal[A] = (float)N[A];
-                S.Dist = (float)(Far * Scale);
-                const bool Same = std::any_of(B.Sides.begin(), B.Sides.end(), [&](const Maps::BrushSide& O) {
-                    return O.Normal[0] == S.Normal[0] && O.Normal[1] == S.Normal[1] && O.Normal[2] == S.Normal[2];
-                });
-                if (!Same) B.Sides.push_back(S);
-            }
-            if (B.Sides.size() < 4)
-            {
-                Counters["havok_convex_unread"]++;
-                return;
-            }
-            Out.Brushes.push_back(std::move(B));
-        }
-
         // hknpCompressedMeshShape: its data at 0x48, its external shapes at 0x70 (0x70 each:
         // rotation columns 0, 0x10, 0x20, translation 0x30, scale 0x40, the shape 0x50, its tag u16
         // 0x58). The data (hknpCompressedMeshShapeData): the tree's domain 0x30 and 0x40, then
@@ -234,10 +170,75 @@ namespace
                 }
             }
         }
+
+    private:
+        const Havok::Tagfile& F;
+        std::map<std::string, size_t>& Counters;
+
+        uint32_t ContentsOf(uint32_t Tag) const { return Tag < Contents.size() ? Contents[Tag] : 0; }
+
+        // an array of records of Stride bytes: Count 0 when they do not fit
+        Havok::Run Records(size_t At, uint32_t Stride) const
+        {
+            Havok::Run R = F.Target(At);
+            if (R.Stride != Stride) return {};
+            return R;
+        }
+
+        // hknpConvexShape: the item numbers (u16) of its vertices at 0x3a and planes at 0x40, vec4
+        // each (a plane: normal, d; n . p + d <= 0 inside)
+        Havok::Run Vectors(size_t At) const
+        {
+            Havok::Run R;
+            const uint16_t Item = F.Read<uint16_t>(At);
+            if (Item == 0 || Item >= F.Items.size()) return R;
+            const Havok::Item& I = F.Items[Item];
+            if (I.Offset > F.DataSize || (uint64_t)I.Count * 16 > F.DataSize - I.Offset) return R;
+            R.Offset = I.Offset, R.Count = I.Count, R.Stride = 16;
+            return R;
+        }
+
+        void Convex(size_t Shape_, uint16_t Tag, const Transform& X, Shape& Out)
+        {
+            const Havok::Run Vertices = Vectors(Shape_ + 0x3a), Planes = Vectors(Shape_ + 0x40);
+            std::vector<std::array<double, 3>> Points;
+            for (uint32_t K = 0; K < Vertices.Count; K++)
+            {
+                const auto V = F.Read<std::array<float, 3>>(Vertices.At(K));
+                Points.push_back(X.Point(V.data()));
+            }
+            Maps::Brush B;
+            B.Contents = ContentsOf(Tag);
+            for (uint32_t K = 0; K < Planes.Count && !Points.empty(); K++)
+            {
+                const auto P = F.Read<std::array<float, 3>>(Planes.At(K));
+                std::array<double, 3> N = X.Normal(P.data());
+                const double Length = std::sqrt(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
+                if (!(Length > 1e-6)) continue;
+                // through the farthest vertex
+                double Far = -1e300;
+                for (double& C : N) C /= Length;
+                for (const auto& Q : Points) Far = (std::max)(Far, N[0] * Q[0] + N[1] * Q[1] + N[2] * Q[2]);
+                Maps::BrushSide S;
+                for (int A = 0; A < 3; A++) S.Normal[A] = (float)N[A];
+                S.Dist = (float)(Far * Scale);
+                const bool Same = std::any_of(B.Sides.begin(), B.Sides.end(), [&](const Maps::BrushSide& O) {
+                    return O.Normal[0] == S.Normal[0] && O.Normal[1] == S.Normal[1] && O.Normal[2] == S.Normal[2];
+                });
+                if (!Same) B.Sides.push_back(S);
+            }
+            if (B.Sides.size() < 4)
+            {
+                Counters["havok_convex_unread"]++;
+                return;
+            }
+            Out.Brushes.push_back(std::move(B));
+        }
     };
 }
 
-bool ReadShapeList(const uint8_t* Data, size_t Size, std::vector<Shape>& Out, std::map<std::string, size_t>& Counters)
+bool ReadShapeList(const uint8_t* Data, size_t Size, std::vector<Shape>& Out, std::vector<uint32_t>& Contents,
+                   std::map<std::string, size_t>& Counters)
 {
     // HavokPhysicsShapeList: shapes 0 (pointers), names 0x20 (strings), the shape tags' 0x68
     Havok::Tagfile F;
@@ -261,6 +262,22 @@ bool ReadShapeList(const uint8_t* Data, size_t Size, std::vector<Shape>& Out, st
         if (K < Names.Count && Names.Stride == 8) Out[K].Name = F.Text((uint32_t)F.Read<uint64_t>(Names.At(K)));
         R.Read(Shapes.At(K), 0xffff, {}, false, Out[K]);
     }
+    Contents = std::move(R.Contents);
+    return true;
+}
+
+bool ReadTile(const uint8_t* Data, size_t Size, const std::vector<uint32_t>& Contents, Shape& Out, std::map<std::string, size_t>& Counters)
+{
+    Havok::Tagfile F;
+    Reader R(F, Counters);
+    const int64_t Mesh = F.Open(Data, Size) ? F.ObjectOf("hknpCompressedMeshShape") : -1;
+    if (Mesh < 0)
+    {
+        Counters["havok_tiles_unread"]++;
+        return false;
+    }
+    R.Contents = Contents;
+    R.Mesh((size_t)Mesh, Out);
     return true;
 }
 }
