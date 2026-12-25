@@ -172,8 +172,8 @@ output folder, or "Open export log") is welcome.
 - **Maps**: world geometry, static models, entities, lights, sky, collision (`--map-collision`), Black
   Ops III and Black Ops 4's AI navigation mesh (`--map-navmesh`) and,
   for Cold War, MWIII, Black Ops 6/7 and Modern Warfare 4, terrain. MW2019 places each scriptable's
-  first model and has no collision; a MW2019 campaign level reads its world and props from its
-  transient zones (`hometown_*_tr.ff`, `pw_*_tr.ff`...) beside it; MWIII and Black Ops 6 read their level collision from its Havok
+  first model and reads its level collision from its Havok data (SDK 2018); a MW2019 campaign level
+  reads its world and props from its transient zones (`hometown_*_tr.ff`, `pw_*_tr.ff`...) beside it; MWIII and Black Ops 6 read their level collision from its Havok
   data (SDK 2021), Black Ops 7 and Modern Warfare 4 from theirs (SDK 2024). Black Ops 7 and Modern
   Warfare 4 write a scriptable whose states show different models as one node per state, the
   highest level (or the intact prop) shown and the others hidden: Modern Warfare 4's upgradable DMZ FOB buildings
