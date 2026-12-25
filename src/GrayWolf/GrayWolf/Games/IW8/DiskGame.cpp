@@ -1279,28 +1279,42 @@ namespace
         if (const int64_t Clip = Root("col_map"); Clip >= 0 && Shapes(Clip, 0xb8, 0xc0, World, WorldContents))
         {
             for (IW8Havok::Shape& S : World) AddWorld(S);
-            // the tiles, their shape tags the clip map's
+            // the tiles, their shape tags the clip map's: this zone's, its transient zones' (as Black Ops 7's)
+            // and its tile zones', each tile once
+            std::set<std::string> Done;
+            const auto AddTile = [&](ByteView Bytes, int64_t Pos, const std::function<const uint8_t*(uint64_t, uint64_t)>& Locate) {
+                if (Pos < 0 || (uint64_t)Pos + 0x48 > Bytes.size()) return;
+                const uint32_t Size = ExportNaming::At<uint32_t>(Bytes, Pos + 0x28);
+                if (Size == 0) return;   // an empty tile
+                const uint8_t* Data = Locate(ExportNaming::At<uint64_t>(Bytes, Pos + 0x30), Size);
+                IW8Havok::Shape S;
+                if (Data == nullptr)
+                    Unread["havok_tiles_unread"]++;
+                else if (Done.emplace((const char*)Data, Size).second && IW8Havok::ReadTile(Data, Size, WorldContents, S, Unread))
+                {
+                    AddWorld(S);
+                    Unread["havok_tiles"]++;
+                }
+            };
+            const auto AddTiles = [&](const IwBeside::Set& Zones) {
+                for (const auto& Z : Zones.All())
+                    for (const auto& I : Z->R.Instances)
+                        if (I.Owner < Z->R.OwnerNames.size() && Z->R.OwnerNames[I.Owner] == "collisiontile")
+                            AddTile(Z->Bytes, I.Pos, [&](uint64_t A, uint64_t N) { return Zones.Locate(A, N); });
+            };
+            for (const auto& I : Walk().Instances)
+                if (OwnerIs(I, "collisiontile"))
+                    AddTile(Img, I.Pos, [&](uint64_t A, uint64_t N) -> const uint8_t* {
+                        const int64_t At = Off(A);
+                        return At >= 0 && (uint64_t)At + N <= Img.size() ? Img.data() + At : nullptr;
+                    });
+            AddTiles(Transients);
             std::string Error;
             const auto* Loaded = ExportWriters::ZoneProfile(Profile(), Error);
             const std::vector<std::string> Paths = Loaded ? TileZones() : std::vector<std::string>();
             IwBeside::Set Tiles;
             if (!Paths.empty()) Tiles.Load(Paths, *Loaded, Live().Origin() + Img.size(), Unread);
-            for (const auto& Z : Tiles.All())
-                for (const auto& I : Z->R.Instances)
-                {
-                    if (I.Owner >= Z->R.OwnerNames.size() || Z->R.OwnerNames[I.Owner] != "collisiontile" || (uint64_t)I.Pos + 0x48 > Z->Bytes.size()) continue;
-                    const uint32_t Size = ExportNaming::At<uint32_t>(Z->Bytes, I.Pos + 0x28);
-                    if (Size == 0) continue;   // an empty tile
-                    IW8Havok::Shape S;
-                    const uint8_t* Bytes = Tiles.Locate(ExportNaming::At<uint64_t>(Z->Bytes, I.Pos + 0x30), Size);
-                    if (Bytes == nullptr)
-                        Unread["havok_tiles_unread"]++;
-                    else if (IW8Havok::ReadTile(Bytes, Size, WorldContents, S, Unread))
-                    {
-                        AddWorld(S);
-                        Unread["havok_tiles"]++;
-                    }
-                }
+            AddTiles(Tiles);
         }
         const int64_t Ents = Root("map_ents");
         if (Ents >= 0 && Shapes(Ents, 0x150, 0x158, Entities, EntityContents))
