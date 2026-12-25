@@ -20,14 +20,14 @@ namespace
     {
         float Col[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
         float T[3] = { 0, 0, 0 }, S[3] = { 1, 1, 1 };
-        std::array<double, 3> Point(const float* P) const
+        std::array<double, 3> Point(const std::array<float, 3>& P) const
         {
             std::array<double, 3> Out;
             for (int K = 0; K < 3; K++) Out[K] = (double)Col[0][K] * P[0] * S[0] + (double)Col[1][K] * P[1] * S[1] + (double)Col[2][K] * P[2] * S[2] + T[K];
             return Out;
         }
         // a plane's normal goes by the inverse scale
-        std::array<double, 3> Normal(const float* N) const
+        std::array<double, 3> Normal(const std::array<float, 3>& N) const
         {
             std::array<double, 3> Out;
             for (int K = 0; K < 3; K++) Out[K] = (double)Col[0][K] * N[0] / S[0] + (double)Col[1][K] * N[1] / S[1] + (double)Col[2][K] * N[2] / S[2];
@@ -57,6 +57,8 @@ namespace
                 Mesh(At, Out);
             else if (Class == "hknpConvexPolytopeShape" || Class == "hknpBoxShape")
                 Convex(At, Tag, X, Out);
+            else if (Class == "hknpCapsuleShape" && F.Read<float>(At + 0x20) == 0.0f)
+                Counters["havok_capsules_empty"]++;   // no radius: a line, no volume (tunnels has one)
             else
                 Counters["havok_shapes_unknown"]++;
         }
@@ -205,14 +207,14 @@ namespace
             for (uint32_t K = 0; K < Vertices.Count; K++)
             {
                 const auto V = F.Read<std::array<float, 3>>(Vertices.At(K));
-                Points.push_back(X.Point(V.data()));
+                Points.push_back(X.Point(V));
             }
             Maps::Brush B;
             B.Contents = ContentsOf(Tag);
             for (uint32_t K = 0; K < Planes.Count && !Points.empty(); K++)
             {
                 const auto P = F.Read<std::array<float, 3>>(Planes.At(K));
-                std::array<double, 3> N = X.Normal(P.data());
+                std::array<double, 3> N = X.Normal(P);
                 const double Length = std::sqrt(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
                 if (!(Length > 1e-6)) continue;
                 // through the farthest vertex
@@ -229,10 +231,43 @@ namespace
             }
             if (B.Sides.size() < 4)
             {
-                Counters["havok_convex_unread"]++;
+                if (!Plate(Points, B, Out)) Counters["havok_convex_unread"]++;
                 return;
             }
             Out.Brushes.push_back(std::move(B));
+        }
+
+        // A flat piece (embassy's: four vertices, two opposite planes) encloses nothing as a
+        // brush: its outline as triangles, facing the way its most upward plane does
+        bool Plate(std::vector<std::array<double, 3>> Points, const Maps::Brush& B, Shape& Out)
+        {
+            if (Points.size() < 3 || B.Sides.empty()) return false;
+            const auto Up = std::max_element(B.Sides.begin(), B.Sides.end(), [](const Maps::BrushSide& L, const Maps::BrushSide& R) { return L.Normal[2] < R.Normal[2]; });
+            const std::array<double, 3> N = { Up->Normal[0], Up->Normal[1], Up->Normal[2] };
+            const auto Cross = [](const std::array<double, 3>& L, const std::array<double, 3>& R) {
+                return std::array<double, 3>{ L[1] * R[2] - L[2] * R[1], L[2] * R[0] - L[0] * R[2], L[0] * R[1] - L[1] * R[0] };
+            };
+            const auto Dot = [](const std::array<double, 3>& L, const std::array<double, 3>& R) { return L[0] * R[0] + L[1] * R[1] + L[2] * R[2]; };
+            const auto From = [](const std::array<double, 3>& L, const std::array<double, 3>& R) { return std::array<double, 3>{ L[0] - R[0], L[1] - R[1], L[2] - R[2] }; };
+            // the corners in order around the normal
+            std::array<double, 3> Centre = { 0, 0, 0 };
+            for (const auto& P : Points)
+                for (int A = 0; A < 3; A++) Centre[A] += P[A] / (double)Points.size();
+            const std::array<double, 3> U = From(Points[0], Centre), V = Cross(N, U);
+            const auto Angle = [&](const std::array<double, 3>& P) { return std::atan2(Dot(From(P, Centre), V), Dot(From(P, Centre), U)); };
+            std::sort(Points.begin(), Points.end(), [&](const auto& L, const auto& R) { return Angle(L) < Angle(R); });
+            double Area = 0;
+            for (size_t K = 2; K < Points.size(); K++) Area += Dot(Cross(From(Points[K - 1], Points[0]), From(Points[K], Points[0])), N);
+            if (!(Area > 1e-6)) return false;
+            const uint32_t First = (uint32_t)(Out.Vertices.size() / 3);
+            for (const auto& P : Points)
+                for (const double C : P) Out.Vertices.push_back((float)(C * Scale));
+            for (uint32_t K = 2; K < Points.size(); K++)
+            {
+                Out.Triangles.insert(Out.Triangles.end(), { First, First + K - 1, First + K });
+                Out.TriangleContents.push_back(B.Contents);
+            }
+            return true;
         }
     };
 }

@@ -46,6 +46,7 @@
 #include "Games/Common/MeshDecode.h"
 #include "Games/IW/BlendedLayer.h"
 #include "Games/IW/IwLitSets.h"
+#include "Games/IW8/HavokShapeList.h"
 #include "Games/Treyarch/TreyarchMaterials.h"
 #include "DiskGame.h"
 #include "NameDbUpdater.h"
@@ -642,6 +643,13 @@ static int SelfTest(std::string& Failures)
     {
         Failures += Names;
         Failed += (int)std::count(Names.begin(), Names.end(), '\n');
+    }
+
+    // Modern Warfare (2019)'s collision shapes, from a shape list made here
+    if (const std::string Havok = IW8Havok::SelfTest(); !Havok.empty())
+    {
+        Failures += Havok;
+        Failed += (int)std::count(Havok.begin(), Havok.end(), '\n');
     }
 
     return Failed;
